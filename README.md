@@ -35,18 +35,18 @@
 </p>
 <p align="center" style="color:grey;"><i>Get started with Kestra in 3 minutes.</i></p>
 
-# Kestra Plugin Template
+# Kestra Expo Plugin
 
 ## Why
 
-- What user problem does this solve? Teams need a concrete starting point for building and validating new Kestra plugins without recreating the same project scaffolding from scratch.
-- Why would a team adopt this plugin in a workflow? It gives plugin authors a ready-made reference repo they can adapt alongside their own build, test, and publishing workflow.
-- What operational/business outcome does it enable? It shortens plugin delivery time, reduces setup mistakes, and makes internal or partner plugin development more repeatable.
+- What user problem does this solve? Teams need to notify mobile app users from workflows without managing APNs and FCM credentials.
+- Why would a team adopt this plugin in a workflow? One task sends a push to iOS and Android devices through the Expo Push Service.
+- What operational/business outcome does it enable? Faster user alerts for pipeline results, incidents and order updates.
 
 ## What
 
-- Provides plugin components under `io.kestra.plugin.templates`.
-- Includes classes such as `Example`, `Trigger`.
+- Provides plugin components under `io.kestra.plugin.expo`.
+- Scaffold only: tasks such as `ExpoSend` are tracked in kestra-io/kestra#22380.
 
 ## Running Kestra locally with this plugin
 

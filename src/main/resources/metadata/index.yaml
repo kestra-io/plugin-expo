@@ -1,8 +1,8 @@
-group: io.kestra.plugin.templates
-name: "template"
-title: "Template"
-description: "Plugin template for Kestra"
-body: ""
+group: io.kestra.plugin.expo
+name: "expo"
+title: "Expo"
+description: "Tasks that send push notifications via Expo."
+body: "Send push notifications to iOS and Android apps built with Expo from Kestra workflows."
 videos: []
 createdBy: "Kestra Core Team"
 managedBy: "Kestra Core Team"
