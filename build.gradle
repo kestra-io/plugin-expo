@@ -142,11 +142,6 @@ mavenPublishing {
     }
 }
 
-// No task yet: javadoc fails with "No public or protected classes found to document". Remove once the first task lands.
-javadoc {
-    failOnError = false
-}
-
 tasks.withType(GenerateModuleMetadata).configureEach {
     // Suppression this validation error as we want to enforce the Kestra platform
     suppressedValidationErrors.add('enforced-platform')
