@@ -1,6 +1,7 @@
 @PluginSubGroup(
-    description = "This sub-group of plugins contains tasks for sending push notifications through the Expo Push Service.",
-    categories = PluginSubGroup.PluginCategory.BUSINESS
+    title = "Expo",
+    description = "This sub-group of plugins contains tasks for sending mobile push notifications via Expo Push Service.",
+    categories = { PluginSubGroup.PluginCategory.ALERTING }
 )
 package io.kestra.plugin.expo;
 
