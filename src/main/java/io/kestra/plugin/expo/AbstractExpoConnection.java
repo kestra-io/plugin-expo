@@ -3,6 +3,7 @@ package io.kestra.plugin.expo;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -28,6 +29,8 @@ import lombok.experimental.SuperBuilder;
 @NoArgsConstructor
 public abstract class AbstractExpoConnection extends Task {
     protected static final int MAX_BATCH_SIZE = 100;
+    private static final String DEFAULT_ENDPOINT = "https://exp.host/--/api/v2/push/send";
+    private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     @Schema(
         title = "Expo Access Token",
@@ -43,35 +46,36 @@ public abstract class AbstractExpoConnection extends Task {
     )
     @PluginProperty(group = "connection")
     @Builder.Default
-    protected Property<String> endpoint = Property.ofValue("https://exp.host/--/api/v2/push/send");
+    protected Property<String> endpoint = Property.ofValue(DEFAULT_ENDPOINT);
 
     @Schema(
-        title = "HTTP Request Timeout",
-        description = "Maximum duration to wait for the push notification request to complete."
+        title = "HTTP request timeout",
+        description = """
+            Maximum duration to wait for the Expo Push API before the request fails, as an ISO-8601 duration. \
+            Defaults to `PT30S`."""
     )
     @PluginProperty(group = "connection")
     @Builder.Default
-    protected Property<Duration> timeout = Property.ofValue(Duration.ofSeconds(30));
+    protected Property<Duration> requestTimeout = Property.ofValue(DEFAULT_REQUEST_TIMEOUT);
 
-    @SuppressWarnings("unchecked")
     protected SendResult sendMessages(RunContext runContext, List<Map<String, Object>> messages) throws Exception {
-        var rEndpoint = runContext.render(this.endpoint).as(String.class).orElse("https://exp.host/--/api/v2/push/send");
+        var logger = runContext.logger();
+        var rEndpoint = runContext.render(this.endpoint).as(String.class).orElse(DEFAULT_ENDPOINT);
         var rAccessToken = runContext.render(this.accessToken).as(String.class).orElse(null);
-        var rTimeout = runContext.render(this.timeout).as(Duration.class).orElse(Duration.ofSeconds(30));
+        var rRequestTimeout = runContext.render(this.requestTimeout).as(Duration.class).orElse(DEFAULT_REQUEST_TIMEOUT);
 
-        List<ExpoTicket> allTickets = new ArrayList<>();
-        int lastStatusCode = 200;
+        var allTickets = new ArrayList<ExpoTicket>();
 
         try (
             var client = new HttpClient(
                 runContext,
                 HttpConfiguration.builder()
-                    .timeout(TimeoutConfiguration.builder().readIdleTimeout(Property.ofValue(rTimeout)).build())
+                    .timeout(TimeoutConfiguration.builder().readIdleTimeout(Property.ofValue(rRequestTimeout)).build())
                     .build()
             )
         ) {
-            for (int i = 0; i < messages.size(); i += MAX_BATCH_SIZE) {
-                List<Map<String, Object>> batch = messages.subList(i, Math.min(i + MAX_BATCH_SIZE, messages.size()));
+            for (var i = 0; i < messages.size(); i += MAX_BATCH_SIZE) {
+                var batch = messages.subList(i, Math.min(i + MAX_BATCH_SIZE, messages.size()));
 
                 var requestBuilder = HttpRequest.builder()
                     .uri(new URI(rEndpoint))
@@ -85,33 +89,60 @@ public abstract class AbstractExpoConnection extends Task {
                 }
 
                 var response = client.request(requestBuilder.build(), String.class);
-                lastStatusCode = response.getStatus().getCode();
-                if (lastStatusCode < 200 || lastStatusCode >= 300) {
-                    throw new KestraRuntimeException("Expo Push API returned HTTP " + lastStatusCode + ": " + response.getBody());
+                var statusCode = response.getStatus().getCode();
+                if (statusCode < 200 || statusCode >= 300) {
+                    throw new KestraRuntimeException("Expo Push API returned HTTP " + statusCode + ": " + response.getBody());
                 }
 
-                var responseMap = JacksonMapper.toMap(response.getBody());
-                Object dataObj = responseMap.get("data");
+                var responseBody = response.getBody();
+                if (responseBody == null || responseBody.isBlank()) {
+                    throw new IllegalStateException("Empty response from the Expo Push API");
+                }
+
+                var dataObj = JacksonMapper.toMap(responseBody).get("data");
                 if (dataObj instanceof List<?> dataList) {
-                    for (Object item : dataList) {
+                    for (var item : dataList) {
                         if (item instanceof Map<?, ?> ticketMap) {
-                            allTickets.add(
-                                ExpoTicket.builder()
-                                    .id(ticketMap.get("id") != null ? String.valueOf(ticketMap.get("id")) : null)
-                                    .status(ticketMap.get("status") != null ? String.valueOf(ticketMap.get("status")) : null)
-                                    .message(ticketMap.get("message") != null ? String.valueOf(ticketMap.get("message")) : null)
-                                    .build()
-                            );
+                            allTickets.add(toTicket(ticketMap));
                         }
                     }
                 }
             }
         }
 
-        return new SendResult(allTickets, lastStatusCode);
+        var errorTickets = allTickets.stream().filter(ExpoTicket::hasError).toList();
+        errorTickets.forEach(ticket -> logger.warn(
+            "Expo rejected a push notification: ticket id={}, error={}, message={}",
+            ticket.getId(), ticket.errorCode(), ticket.getMessage()
+        ));
+
+        if (!allTickets.isEmpty() && errorTickets.size() == allTickets.size()) {
+            var first = errorTickets.getFirst();
+            throw new IllegalStateException(
+                "Expo returned an error for all " + allTickets.size() + " push tickets (first error: "
+                    + first.errorCode() + " - " + first.getMessage() + "). "
+                    + "Check that the recipient tokens are valid and registered, and that the access token and Expo project credentials are correct."
+            );
+        }
+
+        return new SendResult(allTickets, allTickets.size() - errorTickets.size(), errorTickets.size());
     }
 
-    protected record SendResult(List<ExpoTicket> tickets, int statusCode) {
+    private static ExpoTicket toTicket(Map<?, ?> ticketMap) {
+        var details = new LinkedHashMap<String, Object>();
+        if (ticketMap.get("details") instanceof Map<?, ?> detailsMap) {
+            detailsMap.forEach((key, value) -> details.put(String.valueOf(key), value));
+        }
+
+        return ExpoTicket.builder()
+            .id(ticketMap.get("id") != null ? String.valueOf(ticketMap.get("id")) : null)
+            .status(ticketMap.get("status") != null ? String.valueOf(ticketMap.get("status")) : null)
+            .message(ticketMap.get("message") != null ? String.valueOf(ticketMap.get("message")) : null)
+            .details(details)
+            .build();
+    }
+
+    protected record SendResult(List<ExpoTicket> tickets, int okCount, int errorCount) {
     }
 
     @Builder
@@ -125,5 +156,19 @@ public abstract class AbstractExpoConnection extends Task {
 
         @Schema(title = "Error message if status is `error`")
         private final String message;
+
+        @Schema(
+            title = "Ticket details",
+            description = "Extra information returned by Expo. For an error ticket, `details.error` holds the error code, for example `DeviceNotRegistered` or `MessageRateExceeded`."
+        )
+        private final Map<String, Object> details;
+
+        boolean hasError() {
+            return "error".equalsIgnoreCase(status);
+        }
+
+        String errorCode() {
+            return details != null && details.get("error") != null ? String.valueOf(details.get("error")) : "unknown";
+        }
     }
 }

@@ -3,7 +3,7 @@
 ## What
 
 - Provides plugin components under `io.kestra.plugin.expo`.
-- Includes classes such as `Example`, `Trigger`.
+- Includes `ExpoSend` and `ExpoExecution`, both built on `AbstractExpoConnection`.
 
 ## Why
 
@@ -25,7 +25,9 @@ Infrastructure dependencies (Docker Compose services):
 
 ### Key Plugin Classes
 
-- `io.kestra.plugin.expo.Example`
+- `io.kestra.plugin.expo.AbstractExpoConnection`: shared connection properties (`accessToken`, `endpoint`, `requestTimeout`), batching and ticket handling.
+- `io.kestra.plugin.expo.ExpoSend`: sends push notifications to Expo push tokens.
+- `io.kestra.plugin.expo.ExpoExecution`: sends a push notification summarizing a flow execution.
 
 ### Project Structure
 

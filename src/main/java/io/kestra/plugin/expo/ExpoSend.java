@@ -3,6 +3,7 @@ package io.kestra.plugin.expo;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import io.kestra.core.models.annotations.Example;
@@ -13,6 +14,7 @@ import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.runners.RunContext;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
@@ -47,7 +49,7 @@ import lombok.experimental.SuperBuilder;
                       orderId: "ORD-98765"
                     sound: "default"
                     badge: 1
-                    priority: "high"
+                    priority: HIGH
                 """
         )
     }
@@ -79,17 +81,28 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
     @PluginProperty(group = "advanced")
     private Property<String> sound;
 
-    @Schema(title = "Badge count to display on the app icon (iOS)")
+    @Schema(
+        title = "Badge count",
+        description = "Number to display on the app icon (iOS). Must be `0` or greater; `0` clears the badge."
+    )
     @PluginProperty(group = "advanced")
-    private Property<Integer> badge;
+    private Property<@Min(0) Integer> badge;
 
-    @Schema(title = "Time to live in seconds")
+    @Schema(
+        title = "Time to live in seconds",
+        description = "How long Expo keeps the notification for a device that is offline. Must be `0` or greater. When unset, Expo applies its own default (4 weeks)."
+    )
     @PluginProperty(group = "advanced")
-    private Property<Integer> ttl;
+    private Property<@Min(0) Integer> ttl;
 
-    @Schema(title = "Delivery priority (`default`, `normal`, or `high`)")
+    @Schema(
+        title = "Delivery priority",
+        description = """
+            One of `DEFAULT`, `NORMAL` or `HIGH`. Sent to Expo in lowercase. \
+            When unset, Expo uses `default`, which maps to `normal` on Android and iOS."""
+    )
     @PluginProperty(group = "advanced")
-    private Property<String> priority;
+    private Property<Priority> priority;
 
     @Schema(title = "Android notification channel ID")
     @PluginProperty(group = "advanced")
@@ -109,12 +122,12 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
         var rSound = runContext.render(this.sound).as(String.class).orElse(null);
         var rBadge = runContext.render(this.badge).as(Integer.class).orElse(null);
         var rTtl = runContext.render(this.ttl).as(Integer.class).orElse(null);
-        var rPriority = runContext.render(this.priority).as(String.class).orElse(null);
+        var rPriority = runContext.render(this.priority).as(Priority.class).orElse(null);
         var rChannelId = runContext.render(this.channelId).as(String.class).orElse(null);
 
-        List<Map<String, Object>> messages = new ArrayList<>(rTo.size());
-        for (String token : rTo) {
-            Map<String, Object> msg = new HashMap<>();
+        var messages = new ArrayList<Map<String, Object>>(rTo.size());
+        for (var token : rTo) {
+            var msg = new HashMap<String, Object>();
             msg.put("to", token);
             if (rTitle != null) {
                 msg.put("title", rTitle);
@@ -138,7 +151,7 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
                 msg.put("ttl", rTtl);
             }
             if (rPriority != null) {
-                msg.put("priority", rPriority);
+                msg.put("priority", rPriority.name().toLowerCase(Locale.ROOT));
             }
             if (rChannelId != null) {
                 msg.put("channelId", rChannelId);
@@ -146,13 +159,19 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
             messages.add(msg);
         }
 
-        SendResult result = this.sendMessages(runContext, messages);
+        var result = this.sendMessages(runContext, messages);
 
         return Output.builder()
             .tickets(result.tickets())
-            .ticketCount(result.tickets().size())
-            .statusCode(result.statusCode())
+            .okCount(result.okCount())
+            .errorCount(result.errorCount())
             .build();
+    }
+
+    public enum Priority {
+        DEFAULT,
+        NORMAL,
+        HIGH
     }
 
     @Builder
@@ -161,10 +180,10 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
         @Schema(title = "List of Expo push tickets returned by the API")
         private final List<ExpoTicket> tickets;
 
-        @Schema(title = "Total number of push tickets returned")
-        private final Integer ticketCount;
+        @Schema(title = "Number of tickets accepted by Expo (`ok`)")
+        private final Integer okCount;
 
-        @Schema(title = "HTTP status code from the Expo Push API")
-        private final Integer statusCode;
+        @Schema(title = "Number of tickets rejected by Expo (`error`)")
+        private final Integer errorCount;
     }
 }

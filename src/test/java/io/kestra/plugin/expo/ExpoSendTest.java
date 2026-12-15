@@ -3,25 +3,35 @@ package io.kestra.plugin.expo;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
+import org.slf4j.event.Level;
 
 import com.sun.net.httpserver.HttpServer;
 
 import io.kestra.core.junit.annotations.KestraTest;
+import io.kestra.core.models.executions.LogEntry;
 import io.kestra.core.models.property.Property;
-import io.kestra.core.runners.RunContext;
+import io.kestra.core.queues.QueueFactoryInterface;
+import io.kestra.core.queues.QueueInterface;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.serializers.JacksonMapper;
+import io.kestra.core.utils.IdUtils;
+import io.kestra.core.utils.TestsUtils;
 
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,25 +45,44 @@ class ExpoSendTest {
     private String endpoint;
     private final AtomicInteger requestCount = new AtomicInteger(0);
     private final AtomicReference<String> capturedAuth = new AtomicReference<>();
+    private final AtomicReference<String> capturedBody = new AtomicReference<>();
+    private final AtomicBoolean emptyBody = new AtomicBoolean(false);
+
+    @Inject
+    @Named(QueueFactoryInterface.WORKERTASKLOG_NAMED)
+    private QueueInterface<LogEntry> logQueue;
 
     @BeforeEach
     void setUp() throws IOException {
         requestCount.set(0);
+        emptyBody.set(false);
         server = HttpServer.create(new InetSocketAddress(0), 0);
         server.createContext("/push", exchange -> {
             requestCount.incrementAndGet();
             capturedAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
-            String reqBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            List<?> batch = JacksonMapper.ofJson().readValue(reqBody, List.class);
+            var reqBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            capturedBody.set(reqBody);
+            var batch = JacksonMapper.ofJson().readValue(reqBody, List.class);
 
-            List<Map<String, String>> tickets = new ArrayList<>();
-            for (int i = 0; i < batch.size(); i++) {
-                tickets.add(Map.of("id", "ticket-" + i, "status", "ok"));
+            var tickets = new ArrayList<Map<String, Object>>();
+            for (var i = 0; i < batch.size(); i++) {
+                var message = (Map<?, ?>) batch.get(i);
+                if (String.valueOf(message.get("to")).contains("invalid")) {
+                    tickets.add(Map.of(
+                        "status", "error",
+                        "message", "The recipient device is not registered",
+                        "details", Map.of("error", "DeviceNotRegistered")
+                    ));
+                } else {
+                    tickets.add(Map.of("id", "ticket-" + i, "status", "ok"));
+                }
             }
-            byte[] response = JacksonMapper.ofJson().writeValueAsBytes(Map.of("data", tickets));
+            var response = emptyBody.get() ? new byte[0] : JacksonMapper.ofJson().writeValueAsBytes(Map.of("data", tickets));
             exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, response.length);
-            exchange.getResponseBody().write(response);
+            exchange.sendResponseHeaders(200, response.length == 0 ? -1 : response.length);
+            if (response.length > 0) {
+                exchange.getResponseBody().write(response);
+            }
             exchange.close();
         });
         server.start();
@@ -69,8 +98,8 @@ class ExpoSendTest {
 
     @Test
     void shouldThrowWhenNoRecipients() {
-        RunContext runContext = runContextFactory.of();
-        ExpoSend task = ExpoSend.builder()
+        var runContext = runContextFactory.of();
+        var task = ExpoSend.builder()
             .to(Property.ofValue(List.of()))
             .title(Property.ofValue("Hello"))
             .endpoint(Property.ofValue(endpoint))
@@ -83,8 +112,8 @@ class ExpoSendTest {
 
     @Test
     void shouldSendSingleNotificationWithAccessToken() throws Exception {
-        RunContext runContext = runContextFactory.of();
-        ExpoSend task = ExpoSend.builder()
+        var runContext = runContextFactory.of();
+        var task = ExpoSend.builder()
             .accessToken(Property.ofValue("expo-secret-token"))
             .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
             .title(Property.ofValue("Deploy"))
@@ -93,35 +122,114 @@ class ExpoSendTest {
             .endpoint(Property.ofValue(endpoint))
             .build();
 
-        ExpoSend.Output output = task.run(runContext);
+        var output = task.run(runContext);
 
-        assertThat(output.getStatusCode()).isEqualTo(200);
-        assertThat(output.getTicketCount()).isEqualTo(1);
+        assertThat(output.getOkCount()).isEqualTo(1);
+        assertThat(output.getErrorCount()).isZero();
         assertThat(output.getTickets()).hasSize(1);
-        assertThat(output.getTickets().get(0).getStatus()).isEqualTo("ok");
+        assertThat(output.getTickets().getFirst().getStatus()).isEqualTo("ok");
         assertThat(capturedAuth.get()).isEqualTo("Bearer expo-secret-token");
         assertThat(requestCount.get()).isEqualTo(1);
     }
 
     @Test
     void shouldChunkBatchesOver100Messages() throws Exception {
-        RunContext runContext = runContextFactory.of();
-        List<String> tokens = new ArrayList<>();
-        for (int i = 0; i < 150; i++) {
+        var runContext = runContextFactory.of();
+        var tokens = new ArrayList<String>();
+        for (var i = 0; i < 150; i++) {
             tokens.add("ExponentPushToken[token-" + i + "]");
         }
 
-        ExpoSend task = ExpoSend.builder()
+        var task = ExpoSend.builder()
             .to(Property.ofValue(tokens))
             .title(Property.ofValue("Batch"))
             .body(Property.ofValue("Chunked"))
             .endpoint(Property.ofValue(endpoint))
             .build();
 
-        ExpoSend.Output output = task.run(runContext);
+        var output = task.run(runContext);
 
         assertThat(requestCount.get()).isEqualTo(2);
-        assertThat(output.getTicketCount()).isEqualTo(150);
+        assertThat(output.getOkCount()).isEqualTo(150);
         assertThat(output.getTickets()).hasSize(150);
+    }
+
+    @Test
+    void shouldSerializePriorityInLowercase() throws Exception {
+        var task = ExpoSend.builder()
+            .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
+            .priority(Property.ofValue(ExpoSend.Priority.HIGH))
+            .endpoint(Property.ofValue(endpoint))
+            .build();
+
+        task.run(runContextFactory.of());
+
+        var sent = (Map<?, ?>) JacksonMapper.ofJson().readValue(capturedBody.get(), List.class).getFirst();
+        assertThat(sent.get("priority")).isEqualTo("high");
+    }
+
+    @Test
+    void shouldRenderPriorityFromString() throws Exception {
+        var task = ExpoSend.builder()
+            .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
+            .priority(Property.ofExpression("{{ 'NORMAL' }}"))
+            .endpoint(Property.ofValue(endpoint))
+            .build();
+
+        task.run(runContextFactory.of());
+
+        var sent = (Map<?, ?>) JacksonMapper.ofJson().readValue(capturedBody.get(), List.class).getFirst();
+        assertThat(sent.get("priority")).isEqualTo("normal");
+    }
+
+    @Test
+    void shouldCountErrorTicketsAndWarnWhenMixed() throws Exception {
+        var logs = new CopyOnWriteArrayList<LogEntry>();
+        TestsUtils.receive(logQueue, l -> logs.add(l.getLeft()));
+
+        var task = ExpoSend.builder()
+            .id(IdUtils.create())
+            .type(ExpoSend.class.getName())
+            .to(Property.ofValue(List.of("ExponentPushToken[good]", "ExponentPushToken[invalid]")))
+            .endpoint(Property.ofValue(endpoint))
+            .build();
+
+        var output = task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
+
+        assertThat(output.getOkCount()).isEqualTo(1);
+        assertThat(output.getErrorCount()).isEqualTo(1);
+        var errorTicket = output.getTickets().get(1);
+        assertThat(errorTicket.getStatus()).isEqualTo("error");
+        assertThat(errorTicket.getDetails()).containsEntry("error", "DeviceNotRegistered");
+
+        Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+            assertThat(logs).anyMatch(l -> l.getLevel() == Level.WARN && l.getMessage().contains("DeviceNotRegistered"))
+        );
+    }
+
+    @Test
+    void shouldFailWhenAllTicketsAreInError() {
+        var task = ExpoSend.builder()
+            .to(Property.ofValue(List.of("ExponentPushToken[invalid1]", "ExponentPushToken[invalid2]")))
+            .endpoint(Property.ofValue(endpoint))
+            .build();
+
+        assertThatThrownBy(() -> task.run(runContextFactory.of()))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("error for all 2 push tickets")
+            .hasMessageContaining("DeviceNotRegistered");
+    }
+
+    @Test
+    void shouldFailOnEmptyResponseBody() {
+        emptyBody.set(true);
+        var task = ExpoSend.builder()
+            .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
+            .endpoint(Property.ofValue(endpoint))
+            .build();
+
+        assertThatThrownBy(() -> task.run(runContextFactory.of()))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("Empty response from the Expo Push API");
     }
 }

@@ -2,6 +2,7 @@ package io.kestra.plugin.expo;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -62,51 +63,86 @@ public class ExpoExecution extends AbstractExpoConnection implements RunnableTas
     @PluginProperty(group = "main")
     private Property<List<String>> to;
 
+    @Schema(
+        title = "Execution ID",
+        description = """
+            ID of the execution to report on. Defaults to the current execution; \
+            use `{{ trigger.executionId }}` when the task runs from a Flow trigger."""
+    )
     @Builder.Default
     @PluginProperty(group = "advanced")
     private final Property<String> executionId = Property.ofExpression("{{ execution.id }}");
 
+    @Schema(
+        title = "Custom fields",
+        description = """
+            Extra key-value pairs added to the notification `data` payload, next to the execution ID, namespace, flow ID, state and link. \
+            Expo rejects a payload larger than 4096 bytes, so keep values short."""
+    )
     @PluginProperty(group = "advanced")
     private Property<Map<String, Object>> customFields;
 
+    @Schema(
+        title = "Custom message",
+        description = "Text appended to the notification body, on a new line after the execution summary."
+    )
     @PluginProperty(group = "advanced")
     private Property<String> customMessage;
 
     @Override
+    @SuppressWarnings("unchecked")
     public ExpoSend.Output run(RunContext runContext) throws Exception {
         var rTo = runContext.render(this.to).asList(String.class);
         if (rTo.isEmpty()) {
             throw new IllegalArgumentException("At least one recipient token must be specified in 'to'.");
         }
 
-        Map<String, Object> executionData = ExecutionService.executionMap(runContext, this);
-        String flowId = String.valueOf(executionData.getOrDefault("flow", "unknown"));
-        String namespace = String.valueOf(executionData.getOrDefault("namespace", "unknown"));
-        String state = String.valueOf(executionData.getOrDefault("state", "UNKNOWN"));
-        String execId = String.valueOf(executionData.getOrDefault("executionId", ""));
+        var executionData = ExecutionService.executionMap(runContext, this);
+        var execution = executionData.get("execution") instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.<String, Object>of();
+        var executionState = execution.get("state") instanceof Map<?, ?> map ? map.get("current") : null;
 
-        String title = "[Kestra] " + namespace + "." + flowId + " (" + state + ")";
-        String body = "Execution " + execId + " finished with state " + state + ".";
-        if (executionData.containsKey("task")) {
-            body += " Failing task: " + executionData.get("task");
+        var execId = String.valueOf(execution.getOrDefault("id", ""));
+        var namespace = String.valueOf(execution.getOrDefault("namespace", "unknown"));
+        var flowId = String.valueOf(execution.getOrDefault("flowId", "unknown"));
+        var state = String.valueOf(executionState != null ? executionState : "UNKNOWN");
+        var link = String.valueOf(executionData.getOrDefault("link", ""));
+
+        var title = "[Kestra] " + namespace + "." + flowId + " (" + state + ")";
+        var body = new StringBuilder("Execution " + execId + " finished with state " + state + ".");
+        if (executionData.get("lastTask") instanceof Map<?, ?> lastTask && lastTask.get("taskId") != null) {
+            body.append(" Last task: ").append(lastTask.get("taskId"));
+        }
+        if (executionData.get("customMessage") instanceof String customMessage && !customMessage.isBlank()) {
+            body.append("\n").append(customMessage);
         }
 
-        List<Map<String, Object>> messages = new ArrayList<>(rTo.size());
-        for (String token : rTo) {
-            Map<String, Object> msg = new HashMap<>();
+        // Expo rejects payloads over 4096 bytes: only forward identifiers, never the execution or task outputs.
+        var data = new LinkedHashMap<String, Object>();
+        if (executionData.get("customFields") instanceof Map<?, ?> customFields) {
+            customFields.forEach((key, value) -> data.put(String.valueOf(key), value));
+        }
+        data.put("executionId", execId);
+        data.put("namespace", namespace);
+        data.put("flowId", flowId);
+        data.put("state", state);
+        data.put("link", link);
+
+        var messages = new ArrayList<Map<String, Object>>(rTo.size());
+        for (var token : rTo) {
+            var msg = new HashMap<String, Object>();
             msg.put("to", token);
             msg.put("title", title);
-            msg.put("body", body);
-            msg.put("data", executionData);
+            msg.put("body", body.toString());
+            msg.put("data", data);
             messages.add(msg);
         }
 
-        SendResult result = this.sendMessages(runContext, messages);
+        var result = this.sendMessages(runContext, messages);
 
         return ExpoSend.Output.builder()
             .tickets(result.tickets())
-            .ticketCount(result.tickets().size())
-            .statusCode(result.statusCode())
+            .okCount(result.okCount())
+            .errorCount(result.errorCount())
             .build();
     }
 }
