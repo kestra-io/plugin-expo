@@ -11,13 +11,13 @@ import java.util.stream.Collectors;
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.annotations.PluginProperty;
-import io.kestra.core.models.executions.TaskRun;
 import io.kestra.core.models.flows.State;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.plugins.notifications.ExecutionInterface;
 import io.kestra.core.plugins.notifications.ExecutionService;
 import io.kestra.core.runners.RunContext;
+import io.kestra.core.serializers.JacksonMapper;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
@@ -190,12 +190,17 @@ public class ExpoExecution extends AbstractExpoConnection implements RunnableTas
         if (innermost.isPresent() && innermost.get().get("taskId") != null) {
             return String.valueOf(innermost.get().get("taskId"));
         }
-        if (firstFailed instanceof TaskRun taskRun) {
-            return taskRun.getTaskId();
+        // Kestra 2.x has no taskRunList: `execution.firstFailed` is serialized from a small record instead.
+        var fromExecution = taskIdOf(execution.get("firstFailed"));
+        return fromExecution != null ? fromExecution : taskIdOf(firstFailed);
+    }
+
+    /** Reads `taskId` from a TaskRun (1.3), a record (2.x) or a Map; `false` (no failure) yields null. */
+    private static String taskIdOf(Object value) {
+        if (value == null || value instanceof Boolean) {
+            return null;
         }
-        if (firstFailed instanceof Map<?, ?> map && map.get("taskId") != null) {
-            return String.valueOf(map.get("taskId"));
-        }
-        return null;
+        var map = value instanceof Map<?, ?> m ? m : JacksonMapper.toMap(value);
+        return map.get("taskId") != null ? String.valueOf(map.get("taskId")) : null;
     }
 }

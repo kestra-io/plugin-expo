@@ -165,4 +165,38 @@ class ExpoExecutionTest {
 
         assertThat((String) sent.get("body")).contains("Failed task: child");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldDetectFailedTaskWithKestra2xShape() throws Exception {
+        // 2.x: `execution` is a serialized ExecutionContext without taskRunList, firstFailed is a record.
+        var executionMap = new HashMap<String, Object>();
+        executionMap.put("execution", Map.of(
+            "id", "exec-123", "namespace", "company.team", "flowId", "my-flow",
+            "state", Map.of("current", "RUNNING"),
+            "firstFailed", Map.of("taskId", "boom")));
+        executionMap.put("firstFailed", Map.of("taskId", "boom"));
+        executionMap.put("lastTask", Map.of("taskId", "send_alert"));
+
+        var sent = run(executionMap);
+
+        assertThat(sent.get("title")).isEqualTo("[Kestra] company.team.my-flow (FAILED)");
+        assertThat(sent.get("body")).isEqualTo("Execution exec-123 finished with state FAILED. Failed task: boom");
+        assertThat((Map<String, Object>) sent.get("data")).containsEntry("taskId", "boom");
+    }
+
+    @Test
+    void shouldDetectFailedTaskFromTopLevelRecordOnly() throws Exception {
+        record Task(String taskId) {
+        }
+        var executionMap = new HashMap<String, Object>();
+        executionMap.put("execution", Map.of(
+            "id", "exec-123", "namespace", "company.team", "flowId", "my-flow",
+            "state", Map.of("current", "FAILED")));
+        executionMap.put("firstFailed", new Task("boom"));
+
+        var sent = run(executionMap);
+
+        assertThat((String) sent.get("body")).contains("Failed task: boom");
+    }
 }
