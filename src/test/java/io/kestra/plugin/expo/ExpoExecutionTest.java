@@ -3,6 +3,7 @@ package io.kestra.plugin.expo;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -16,6 +17,9 @@ import org.mockito.Mockito;
 import com.sun.net.httpserver.HttpServer;
 
 import io.kestra.core.junit.annotations.KestraTest;
+import io.kestra.core.models.executions.Execution;
+import io.kestra.core.models.executions.TaskRun;
+import io.kestra.core.models.flows.State;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.plugins.notifications.ExecutionService;
 import io.kestra.core.runners.RunContextFactory;
@@ -59,56 +63,106 @@ class ExpoExecutionTest {
         }
     }
 
-    @Test
-    @SuppressWarnings("unchecked")
-    void shouldSendExecutionNotification() throws Exception {
-        var runContext = runContextFactory.of();
+    /** Mirrors what ExecutionService#executionMap puts in the map: `execution` as a serialized map, `lastTask`/`firstFailed` as TaskRun. */
+    private static Map<String, Object> realExecutionMap(Execution execution, String link) {
+        var map = new HashMap<String, Object>();
+        map.put("duration", "PT1S");
+        map.put("link", link);
+        map.put("execution", JacksonMapper.toMap(execution));
+        var last = execution.getTaskRunList().getLast();
+        map.put("firstFailed", State.Type.FAILED.equals(last.getState().getCurrent()) ? last : false);
+        map.put("lastTask", last);
+        return map;
+    }
 
+    private static TaskRun taskRun(String id, String taskId, State.Type state, String parentId) {
+        return TaskRun.builder().id(id).taskId(taskId).state(new State(state)).parentTaskRunId(parentId)
+            .outputs(io.kestra.core.models.executions.Variables.inMemory(Map.of("secret", "do-not-forward"))).build();
+    }
+
+    private static Execution execution(State.Type state, TaskRun... taskRuns) {
+        return Execution.builder()
+            .id("exec-123").namespace("company.team").flowId("my-flow")
+            .state(new State(state))
+            .taskRunList(List.of(taskRuns))
+            .build();
+    }
+
+    private Map<?, ?> run(Map<String, Object> executionMap) throws Exception {
         try (var mocked = Mockito.mockStatic(ExecutionService.class)) {
-            mocked.when(() -> ExecutionService.executionMap(any(), any())).thenReturn(
-                Map.of(
-                    "duration", "PT1S",
-                    "startDate", "2026-01-01T00:00:00Z",
-                    "link", "http://localhost:8080/ui/executions/company.team/my-flow/exec-123",
-                    "execution", Map.of(
-                        "id", "exec-123",
-                        "namespace", "company.team",
-                        "flowId", "my-flow",
-                        "state", Map.of("current", "FAILED"),
-                        "taskRunList", List.of(Map.of("outputs", Map.of("secret", "x".repeat(5000))))
-                    ),
-                    "lastTask", Map.of("taskId", "failing-task", "outputs", Map.of("secret", "do-not-forward")),
-                    "firstFailed", Map.of("taskId", "failing-task"),
-                    "customMessage", "Check the prod runbook",
-                    "customFields", Map.of("env", "prod")
-                )
-            );
-
+            mocked.when(() -> ExecutionService.executionMap(any(), any())).thenReturn(executionMap);
             var task = ExpoExecution.builder()
                 .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
                 .endpoint(Property.ofValue(endpoint))
                 .build();
-
-            var output = task.run(runContext);
-
-            assertThat(output.getOkCount()).isEqualTo(1);
-            assertThat(output.getErrorCount()).isZero();
-            assertThat(output.getTickets().getFirst().getId()).isEqualTo("exec-ticket-1");
-
-            var sent = (Map<?, ?>) JacksonMapper.ofJson().readValue(capturedBody.get(), List.class).getFirst();
-            assertThat(sent.get("to")).isEqualTo("ExponentPushToken[abc]");
-            assertThat(sent.get("title")).isEqualTo("[Kestra] company.team.my-flow (FAILED)");
-            assertThat(sent.get("body")).isEqualTo(
-                "Execution exec-123 finished with state FAILED. Last task: failing-task\nCheck the prod runbook"
-            );
-            assertThat((Map<String, Object>) sent.get("data")).containsOnlyKeys("executionId", "namespace", "flowId", "state", "link", "env")
-                .containsEntry("executionId", "exec-123")
-                .containsEntry("namespace", "company.team")
-                .containsEntry("flowId", "my-flow")
-                .containsEntry("state", "FAILED")
-                .containsEntry("env", "prod");
-            assertThat(capturedBody.get()).doesNotContain("do-not-forward");
-            assertThat(capturedBody.get().getBytes(StandardCharsets.UTF_8).length).isLessThan(4096);
+            task.run(runContextFactory.of());
         }
+        return (Map<?, ?>) JacksonMapper.ofJson().readValue(capturedBody.get(), List.class).getFirst();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldReportFailedTaskOfFailedExecution() throws Exception {
+        var execution = execution(State.Type.FAILED,
+            taskRun("1", "hello", State.Type.SUCCESS, null), taskRun("2", "boom", State.Type.FAILED, null));
+        var executionMap = realExecutionMap(execution, "http://localhost:8080/ui/executions/company.team/my-flow/exec-123");
+        executionMap.put("customMessage", "Check the prod runbook");
+        executionMap.put("customFields", Map.of("env", "prod"));
+
+        var sent = run(executionMap);
+
+        assertThat(sent.get("title")).isEqualTo("[Kestra] company.team.my-flow (FAILED)");
+        assertThat(sent.get("body")).isEqualTo(
+            "Execution exec-123 finished with state FAILED. Failed task: boom\nCheck the prod runbook");
+        assertThat((Map<String, Object>) sent.get("data")).containsOnlyKeys("executionId", "namespace", "flowId", "state", "link", "taskId", "env")
+            .containsEntry("taskId", "boom")
+            .containsEntry("state", "FAILED")
+            .containsEntry("link", "http://localhost:8080/ui/executions/company.team/my-flow/exec-123");
+        assertThat(capturedBody.get()).doesNotContain("do-not-forward");
+        assertThat(capturedBody.get().getBytes(StandardCharsets.UTF_8).length).isLessThan(4096);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldOmitLinkWhenNull() throws Exception {
+        var execution = execution(State.Type.FAILED, taskRun("1", "boom", State.Type.FAILED, null));
+
+        var sent = run(realExecutionMap(execution, null));
+
+        assertThat((Map<String, Object>) sent.get("data")).doesNotContainKey("link");
+        assertThat(capturedBody.get()).doesNotContain("\"null\"");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldReportFailedWhenRunningInErrorsBranch() throws Exception {
+        // In an `errors` branch the execution is RUNNING, the failed task run is followed by the notification task itself.
+        var execution = execution(State.Type.RUNNING,
+            taskRun("1", "boom", State.Type.FAILED, null), taskRun("2", "send_alert", State.Type.RUNNING, null));
+
+        var sent = run(realExecutionMap(execution, null));
+
+        assertThat(sent.get("title")).isEqualTo("[Kestra] company.team.my-flow (FAILED)");
+        assertThat(sent.get("body")).isEqualTo("Execution exec-123 finished with state FAILED. Failed task: boom");
+        assertThat((Map<String, Object>) sent.get("data")).containsEntry("state", "FAILED").containsEntry("taskId", "boom");
+    }
+
+    @Test
+    void shouldNotSayFinishedForRunningExecutionWithoutFailure() throws Exception {
+        var execution = execution(State.Type.RUNNING, taskRun("1", "hello", State.Type.RUNNING, null));
+
+        var sent = run(realExecutionMap(execution, null));
+
+        assertThat(sent.get("body")).isEqualTo("Execution exec-123 is in state RUNNING.");
+    }
+
+    @Test
+    void shouldPreferInnermostFailedTask() throws Exception {
+        var execution = execution(State.Type.FAILED,
+            taskRun("1", "group", State.Type.FAILED, null), taskRun("2", "child", State.Type.FAILED, "1"));
+
+        var sent = run(realExecutionMap(execution, null));
+
+        assertThat((String) sent.get("body")).contains("Failed task: child");
     }
 }

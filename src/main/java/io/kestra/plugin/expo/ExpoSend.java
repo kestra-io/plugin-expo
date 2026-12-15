@@ -97,12 +97,13 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
 
     @Schema(
         title = "Delivery priority",
+        allowableValues = {"DEFAULT", "NORMAL", "HIGH"},
         description = """
             One of `DEFAULT`, `NORMAL` or `HIGH`. Sent to Expo in lowercase. \
             When unset, Expo uses `default`, which maps to `normal` on Android and iOS."""
     )
     @PluginProperty(group = "advanced")
-    private Property<Priority> priority;
+    private Property<String> priority;
 
     @Schema(title = "Android notification channel ID")
     @PluginProperty(group = "advanced")
@@ -122,7 +123,7 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
         var rSound = runContext.render(this.sound).as(String.class).orElse(null);
         var rBadge = runContext.render(this.badge).as(Integer.class).orElse(null);
         var rTtl = runContext.render(this.ttl).as(Integer.class).orElse(null);
-        var rPriority = runContext.render(this.priority).as(Priority.class).orElse(null);
+        var rPriority = renderPriority(runContext);
         var rChannelId = runContext.render(this.channelId).as(String.class).orElse(null);
 
         var messages = new ArrayList<Map<String, Object>>(rTo.size());
@@ -166,6 +167,20 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
             .okCount(result.okCount())
             .errorCount(result.errorCount())
             .build();
+    }
+
+    // Rendered as a String: the enum mapper would surface a raw Jackson error on an unknown value and reject lowercase input.
+    private Priority renderPriority(RunContext runContext) throws Exception {
+        var raw = runContext.render(this.priority).as(String.class).orElse(null);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        for (var candidate : Priority.values()) {
+            if (candidate.name().equalsIgnoreCase(raw.trim())) {
+                return candidate;
+            }
+        }
+        throw new IllegalArgumentException("Invalid priority '" + raw + "'. Valid values are: DEFAULT, NORMAL, HIGH.");
     }
 
     public enum Priority {

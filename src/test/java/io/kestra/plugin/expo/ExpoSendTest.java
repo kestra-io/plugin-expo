@@ -85,6 +85,14 @@ class ExpoSendTest {
             }
             exchange.close();
         });
+        server.createContext("/slow", exchange -> {
+            try {
+                Thread.sleep(3000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
         server.start();
         endpoint = "http://localhost:" + server.getAddress().getPort() + "/push";
     }
@@ -158,7 +166,7 @@ class ExpoSendTest {
     void shouldSerializePriorityInLowercase() throws Exception {
         var task = ExpoSend.builder()
             .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
-            .priority(Property.ofValue(ExpoSend.Priority.HIGH))
+            .priority(Property.ofValue("HIGH"))
             .endpoint(Property.ofValue(endpoint))
             .build();
 
@@ -231,5 +239,46 @@ class ExpoSendTest {
         assertThatThrownBy(() -> task.run(runContextFactory.of()))
             .isInstanceOf(IllegalStateException.class)
             .hasMessage("Empty response from the Expo Push API");
+    }
+
+    @Test
+    void shouldFailWithActionableMessageOnInvalidPriority() {
+        var invalid = ExpoSend.builder()
+            .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
+            .priority(Property.ofValue("URGENT"))
+            .endpoint(Property.ofValue(endpoint))
+            .build();
+
+        assertThatThrownBy(() -> invalid.run(runContextFactory.of()))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("URGENT")
+            .hasMessageContaining("DEFAULT, NORMAL, HIGH");
+    }
+
+    @Test
+    void shouldAcceptLowercasePriority() throws Exception {
+        var task = ExpoSend.builder()
+            .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
+            .priority(Property.ofValue("high"))
+            .endpoint(Property.ofValue(endpoint))
+            .build();
+
+        task.run(runContextFactory.of());
+
+        var sent = (Map<?, ?>) JacksonMapper.ofJson().readValue(capturedBody.get(), List.class).getFirst();
+        assertThat(sent.get("priority")).isEqualTo("high");
+    }
+
+    @Test
+    void shouldMentionRequestTimeoutOnReadTimeout() {
+        var task = ExpoSend.builder()
+            .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
+            .endpoint(Property.ofValue(endpoint.replace("/push", "/slow")))
+            .requestTimeout(Property.ofValue(Duration.ofSeconds(1)))
+            .build();
+
+        assertThatThrownBy(() -> task.run(runContextFactory.of()))
+            .hasMessageContaining("PT1S")
+            .hasMessageContaining("requestTimeout");
     }
 }

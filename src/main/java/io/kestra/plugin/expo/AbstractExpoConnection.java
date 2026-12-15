@@ -9,6 +9,7 @@ import java.util.Map;
 
 import io.kestra.core.exceptions.KestraRuntimeException;
 import io.kestra.core.http.HttpRequest;
+import io.kestra.core.http.HttpResponse;
 import io.kestra.core.http.client.HttpClient;
 import io.kestra.core.http.client.configurations.HttpConfiguration;
 import io.kestra.core.http.client.configurations.TimeoutConfiguration;
@@ -88,7 +89,17 @@ public abstract class AbstractExpoConnection extends Task {
                     requestBuilder.addHeader("Authorization", "Bearer " + rAccessToken);
                 }
 
-                var response = client.request(requestBuilder.build(), String.class);
+                HttpResponse<String> response;
+                try {
+                    response = client.request(requestBuilder.build(), String.class);
+                } catch (Exception e) {
+                    if (isTimeout(e)) {
+                        throw new IllegalStateException(
+                            "Expo Push API did not answer within " + rRequestTimeout
+                                + " (requestTimeout); increase requestTimeout or retry.", e);
+                    }
+                    throw e;
+                }
                 var statusCode = response.getStatus().getCode();
                 if (statusCode < 200 || statusCode >= 300) {
                     throw new KestraRuntimeException("Expo Push API returned HTTP " + statusCode + ": " + response.getBody());
@@ -126,6 +137,15 @@ public abstract class AbstractExpoConnection extends Task {
         }
 
         return new SendResult(allTickets, allTickets.size() - errorTickets.size(), errorTickets.size());
+    }
+
+    private static boolean isTimeout(Throwable e) {
+        for (var cause = e; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (cause instanceof java.net.SocketTimeoutException || cause instanceof java.net.http.HttpTimeoutException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static ExpoTicket toTicket(Map<?, ?> ticketMap) {

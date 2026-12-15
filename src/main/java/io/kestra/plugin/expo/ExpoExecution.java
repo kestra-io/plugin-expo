@@ -5,10 +5,14 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.annotations.PluginProperty;
+import io.kestra.core.models.executions.TaskRun;
+import io.kestra.core.models.flows.State;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.plugins.notifications.ExecutionInterface;
@@ -104,13 +108,18 @@ public class ExpoExecution extends AbstractExpoConnection implements RunnableTas
         var execId = String.valueOf(execution.getOrDefault("id", ""));
         var namespace = String.valueOf(execution.getOrDefault("namespace", "unknown"));
         var flowId = String.valueOf(execution.getOrDefault("flowId", "unknown"));
-        var state = String.valueOf(executionState != null ? executionState : "UNKNOWN");
-        var link = String.valueOf(executionData.getOrDefault("link", ""));
+        var rawState = executionState != null ? String.valueOf(executionState) : "UNKNOWN";
+
+        // Inside an `errors` branch the execution is still RUNNING while one of its task runs has already failed.
+        var failedTask = findFailedTask(execution, executionData.get("firstFailed"));
+        var terminal = isTerminal(rawState);
+        var state = !terminal && failedTask != null ? State.Type.FAILED.name() : rawState;
+        var finished = terminal || failedTask != null;
 
         var title = "[Kestra] " + namespace + "." + flowId + " (" + state + ")";
-        var body = new StringBuilder("Execution " + execId + " finished with state " + state + ".");
-        if (executionData.get("lastTask") instanceof Map<?, ?> lastTask && lastTask.get("taskId") != null) {
-            body.append(" Last task: ").append(lastTask.get("taskId"));
+        var body = new StringBuilder("Execution " + execId + (finished ? " finished with state " : " is in state ") + state + ".");
+        if (failedTask != null) {
+            body.append(" Failed task: ").append(failedTask);
         }
         if (executionData.get("customMessage") instanceof String customMessage && !customMessage.isBlank()) {
             body.append("\n").append(customMessage);
@@ -125,7 +134,13 @@ public class ExpoExecution extends AbstractExpoConnection implements RunnableTas
         data.put("namespace", namespace);
         data.put("flowId", flowId);
         data.put("state", state);
-        data.put("link", link);
+        if (executionData.get("link") != null) {
+            data.put("link", executionData.get("link").toString());
+        }
+        if (failedTask != null) {
+            data.put("taskId", failedTask);
+        }
+        data.values().removeIf(Objects::isNull);
 
         var messages = new ArrayList<Map<String, Object>>(rTo.size());
         for (var token : rTo) {
@@ -144,5 +159,43 @@ public class ExpoExecution extends AbstractExpoConnection implements RunnableTas
             .okCount(result.okCount())
             .errorCount(result.errorCount())
             .build();
+    }
+
+    private static boolean isTerminal(String state) {
+        try {
+            return State.Type.valueOf(state).isTerminated();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * `executionMap()` stores `firstFailed` as a {@link TaskRun} (or `false` when the last task run did not fail), so it is
+     * unreliable for an execution still running. Scan the serialized task runs for the innermost failed one instead
+     * and keep `firstFailed` as a fallback.
+     */
+    private static String findFailedTask(Map<String, Object> execution, Object firstFailed) {
+        var failed = new ArrayList<Map<?, ?>>();
+        if (execution.get("taskRunList") instanceof List<?> taskRuns) {
+            for (var taskRun : taskRuns) {
+                if (taskRun instanceof Map<?, ?> map && map.get("state") instanceof Map<?, ?> st
+                    && State.Type.FAILED.name().equals(String.valueOf(st.get("current")))) {
+                    failed.add(map);
+                }
+            }
+        }
+        // A failed Sequential/Parallel parent is reported failed too: prefer the failed task run that no other failed run descends from.
+        var parentIds = failed.stream().map(m -> m.get("parentTaskRunId")).filter(Objects::nonNull).collect(Collectors.toSet());
+        var innermost = failed.stream().filter(m -> !parentIds.contains(m.get("id"))).findFirst();
+        if (innermost.isPresent() && innermost.get().get("taskId") != null) {
+            return String.valueOf(innermost.get().get("taskId"));
+        }
+        if (firstFailed instanceof TaskRun taskRun) {
+            return taskRun.getTaskId();
+        }
+        if (firstFailed instanceof Map<?, ?> map && map.get("taskId") != null) {
+            return String.valueOf(map.get("taskId"));
+        }
+        return null;
     }
 }
