@@ -26,7 +26,9 @@ import lombok.experimental.SuperBuilder;
 @NoArgsConstructor
 @Schema(
     title = "Send push notifications via Expo Push Service",
-    description = "Dispatches push notifications to one or more Expo push tokens, automatically chunking batches to respect Expo's 100-message per-request limit."
+    description = """
+        Dispatches push notifications to one or more Expo push tokens, \
+        automatically chunking batches to respect Expo's 100-message per-request limit."""
 )
 @Plugin(
     examples = {
@@ -83,14 +85,17 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
 
     @Schema(
         title = "Badge count",
-        description = "Number to display on the app icon (iOS). Must be `0` or greater; `0` clears the badge."
+        description = """
+            Number to display on the app icon (iOS). Must be `0` or greater; `0` clears the badge."""
     )
     @PluginProperty(group = "advanced")
     private Property<@Min(0) Integer> badge;
 
     @Schema(
         title = "Time to live in seconds",
-        description = "How long Expo keeps the notification for a device that is offline. Must be `0` or greater. When unset, Expo applies its own default (4 weeks)."
+        description = """
+            How long Expo keeps the notification for a device that is offline. Must be `0` or greater. \
+            When unset, Expo applies its own default (4 weeks)."""
     )
     @PluginProperty(group = "advanced")
     private Property<@Min(0) Integer> ttl;
@@ -163,7 +168,7 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
         var result = this.sendMessages(runContext, messages);
 
         return Output.builder()
-            .tickets(result.tickets())
+            .tickets(result.errorTickets())
             .okCount(result.okCount())
             .errorCount(result.errorCount())
             .build();
@@ -192,7 +197,12 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
     @Builder
     @Getter
     public static class Output implements io.kestra.core.models.tasks.Output {
-        @Schema(title = "List of Expo push tickets returned by the API")
+        @Schema(
+            title = "Error tickets returned by Expo",
+            description = """
+                Only the tickets Expo rejected (`status` is `error`), so the output stays small for large recipient lists. \
+                Use `okCount` and `errorCount` for the totals."""
+        )
         private final List<ExpoTicket> tickets;
 
         @Schema(title = "Number of tickets accepted by Expo (`ok`)")

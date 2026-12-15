@@ -16,7 +16,9 @@ Set these once for all Expo tasks with [plugin defaults](https://kestra.io/docs/
 
 Both tasks send recipients in batches of 100 messages, the Expo per-request limit, and share the connection properties above.
 
-Expo answers HTTP 200 even when it rejects a notification, with an `error` ticket whose code is in `details.error` (for example `DeviceNotRegistered`). The tasks log a warning for each error ticket and expose `okCount` and `errorCount` as outputs. They fail only when every ticket is in error.
+Expo answers HTTP 200 even when it rejects a notification, with an `error` ticket whose code is in `details.error` (for example `DeviceNotRegistered`). The tasks log a warning for each error ticket and expose `okCount` and `errorCount` as the totals. The `tickets` output holds only the error tickets, so it stays small for large recipient lists. They fail only when every ticket is in error.
+
+An HTTP 401 or 403 means the `accessToken` is missing or wrong for a project with Push Security; an HTTP 429 means Expo rate limited the request.
 
 - `ExpoSend`: sends a notification to one or more tokens.
   - Required: `to`.

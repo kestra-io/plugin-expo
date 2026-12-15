@@ -31,7 +31,9 @@ import lombok.experimental.SuperBuilder;
 @NoArgsConstructor
 @Schema(
     title = "Notify Expo about execution result",
-    description = "Sends an Expo push notification with execution identifiers, status, and failing task details when applicable. Usable in `errors` handlers or Flow triggers."
+    description = """
+        Sends an Expo push notification with execution identifiers, status, and failing task details when applicable. \
+        Usable in `errors` handlers or Flow triggers."""
 )
 @Plugin(
     examples = {
@@ -56,6 +58,14 @@ import lombok.experimental.SuperBuilder;
                     states:
                       - FAILED
                       - WARNING
+                    preconditions:
+                      id: prod
+                      where:
+                        - id: prod_ns
+                          filters:
+                            - field: NAMESPACE
+                              type: STARTS_WITH
+                              value: company.prod
                 """
         )
     }
@@ -88,7 +98,8 @@ public class ExpoExecution extends AbstractExpoConnection implements RunnableTas
 
     @Schema(
         title = "Custom message",
-        description = "Text appended to the notification body, on a new line after the execution summary."
+        description = """
+            Text appended to the notification body, on a new line after the execution summary."""
     )
     @PluginProperty(group = "advanced")
     private Property<String> customMessage;
@@ -155,7 +166,7 @@ public class ExpoExecution extends AbstractExpoConnection implements RunnableTas
         var result = this.sendMessages(runContext, messages);
 
         return ExpoSend.Output.builder()
-            .tickets(result.tickets())
+            .tickets(result.errorTickets())
             .okCount(result.okCount())
             .errorCount(result.errorCount())
             .build();

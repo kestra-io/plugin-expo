@@ -19,6 +19,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.executions.Execution;
 import io.kestra.core.models.executions.TaskRun;
+import io.kestra.core.models.executions.Variables;
 import io.kestra.core.models.flows.State;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.plugins.notifications.ExecutionService;
@@ -77,7 +78,7 @@ class ExpoExecutionTest {
 
     private static TaskRun taskRun(String id, String taskId, State.Type state, String parentId) {
         return TaskRun.builder().id(id).taskId(taskId).state(new State(state)).parentTaskRunId(parentId)
-            .outputs(io.kestra.core.models.executions.Variables.inMemory(Map.of("secret", "do-not-forward"))).build();
+            .outputs(Variables.inMemory(Map.of("secret", "do-not-forward"))).build();
     }
 
     private static Execution execution(State.Type state, TaskRun... taskRuns) {

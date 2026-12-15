@@ -85,6 +85,14 @@ class ExpoSendTest {
             }
             exchange.close();
         });
+        server.createContext("/unauthorized", exchange -> {
+            exchange.sendResponseHeaders(401, -1);
+            exchange.close();
+        });
+        server.createContext("/rate-limited", exchange -> {
+            exchange.sendResponseHeaders(429, -1);
+            exchange.close();
+        });
         server.createContext("/slow", exchange -> {
             try {
                 Thread.sleep(3000);
@@ -134,8 +142,7 @@ class ExpoSendTest {
 
         assertThat(output.getOkCount()).isEqualTo(1);
         assertThat(output.getErrorCount()).isZero();
-        assertThat(output.getTickets()).hasSize(1);
-        assertThat(output.getTickets().getFirst().getStatus()).isEqualTo("ok");
+        assertThat(output.getTickets()).isEmpty();
         assertThat(capturedAuth.get()).isEqualTo("Bearer expo-secret-token");
         assertThat(requestCount.get()).isEqualTo(1);
     }
@@ -159,7 +166,7 @@ class ExpoSendTest {
 
         assertThat(requestCount.get()).isEqualTo(2);
         assertThat(output.getOkCount()).isEqualTo(150);
-        assertThat(output.getTickets()).hasSize(150);
+        assertThat(output.getTickets()).isEmpty();
     }
 
     @Test
@@ -206,7 +213,8 @@ class ExpoSendTest {
 
         assertThat(output.getOkCount()).isEqualTo(1);
         assertThat(output.getErrorCount()).isEqualTo(1);
-        var errorTicket = output.getTickets().get(1);
+        assertThat(output.getTickets()).hasSize(1);
+        var errorTicket = output.getTickets().getFirst();
         assertThat(errorTicket.getStatus()).isEqualTo("error");
         assertThat(errorTicket.getDetails()).containsEntry("error", "DeviceNotRegistered");
 
@@ -267,6 +275,34 @@ class ExpoSendTest {
 
         var sent = (Map<?, ?>) JacksonMapper.ofJson().readValue(capturedBody.get(), List.class).getFirst();
         assertThat(sent.get("priority")).isEqualTo("high");
+    }
+
+    @Test
+    void shouldHintAtAccessTokenOnUnauthorized() {
+        var task = ExpoSend.builder()
+            .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
+            .endpoint(Property.ofValue(endpoint.replace("/push", "/unauthorized")))
+            .build();
+
+        assertThatThrownBy(() -> task.run(runContextFactory.of()))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("HTTP 401")
+            .hasMessageContaining("accessToken")
+            .hasMessageContaining("Push Security");
+    }
+
+    @Test
+    void shouldHintToRetryLaterWhenRateLimited() {
+        var task = ExpoSend.builder()
+            .to(Property.ofValue(List.of("ExponentPushToken[abc]")))
+            .endpoint(Property.ofValue(endpoint.replace("/push", "/rate-limited")))
+            .build();
+
+        assertThatThrownBy(() -> task.run(runContextFactory.of()))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("HTTP 429")
+            .hasMessageContaining("rate limited")
+            .hasMessageContaining("retry later");
     }
 
     @Test

@@ -1,16 +1,18 @@
 package io.kestra.plugin.expo;
 
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import io.kestra.core.exceptions.KestraRuntimeException;
 import io.kestra.core.http.HttpRequest;
 import io.kestra.core.http.HttpResponse;
 import io.kestra.core.http.client.HttpClient;
+import io.kestra.core.http.client.HttpClientResponseException;
 import io.kestra.core.http.client.configurations.HttpConfiguration;
 import io.kestra.core.http.client.configurations.TimeoutConfiguration;
 import io.kestra.core.models.annotations.PluginProperty;
@@ -35,7 +37,8 @@ public abstract class AbstractExpoConnection extends Task {
 
     @Schema(
         title = "Expo Access Token",
-        description = "Optional access token for Expo projects configured with Push Security."
+        description = """
+            Optional access token for Expo projects configured with Push Security."""
     )
     @PluginProperty(group = "connection", secret = true)
     @ToString.Exclude
@@ -43,7 +46,8 @@ public abstract class AbstractExpoConnection extends Task {
 
     @Schema(
         title = "Expo Push Endpoint",
-        description = "Expo Push API endpoint URL. Defaults to `https://exp.host/--/api/v2/push/send`."
+        description = """
+            Expo Push API endpoint URL. Defaults to `https://exp.host/--/api/v2/push/send`."""
     )
     @PluginProperty(group = "connection")
     @Builder.Default
@@ -92,6 +96,8 @@ public abstract class AbstractExpoConnection extends Task {
                 HttpResponse<String> response;
                 try {
                     response = client.request(requestBuilder.build(), String.class);
+                } catch (HttpClientResponseException e) {
+                    throw toActionableException(e);
                 } catch (Exception e) {
                     if (isTimeout(e)) {
                         throw new IllegalStateException(
@@ -99,10 +105,6 @@ public abstract class AbstractExpoConnection extends Task {
                                 + " (requestTimeout); increase requestTimeout or retry.", e);
                     }
                     throw e;
-                }
-                var statusCode = response.getStatus().getCode();
-                if (statusCode < 200 || statusCode >= 300) {
-                    throw new KestraRuntimeException("Expo Push API returned HTTP " + statusCode + ": " + response.getBody());
                 }
 
                 var responseBody = response.getBody();
@@ -136,12 +138,23 @@ public abstract class AbstractExpoConnection extends Task {
             );
         }
 
-        return new SendResult(allTickets, allTickets.size() - errorTickets.size(), errorTickets.size());
+        return new SendResult(errorTickets, allTickets.size() - errorTickets.size(), errorTickets.size());
+    }
+
+    private static IllegalStateException toActionableException(HttpClientResponseException e) {
+        var status = e.getResponse() != null && e.getResponse().getStatus() != null ? e.getResponse().getStatus().getCode() : 0;
+        var hint = switch (status) {
+            case 401, 403 -> "Check the accessToken and whether the Expo project has Push Security enabled.";
+            case 429 -> "Expo rate limited the request; retry later or send fewer notifications per second.";
+            default -> "Check the Expo Push API response for details.";
+        };
+        var body = e.getResponse() != null && e.getResponse().getBody() != null ? " Response: " + e.getResponse().getBody() : "";
+        return new IllegalStateException("Expo Push API returned HTTP " + status + ". " + hint + body, e);
     }
 
     private static boolean isTimeout(Throwable e) {
         for (var cause = e; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
-            if (cause instanceof java.net.SocketTimeoutException || cause instanceof java.net.http.HttpTimeoutException) {
+            if (cause instanceof SocketTimeoutException || cause instanceof HttpTimeoutException) {
                 return true;
             }
         }
@@ -162,7 +175,7 @@ public abstract class AbstractExpoConnection extends Task {
             .build();
     }
 
-    protected record SendResult(List<ExpoTicket> tickets, int okCount, int errorCount) {
+    protected record SendResult(List<ExpoTicket> errorTickets, int okCount, int errorCount) {
     }
 
     @Builder
@@ -179,7 +192,9 @@ public abstract class AbstractExpoConnection extends Task {
 
         @Schema(
             title = "Ticket details",
-            description = "Extra information returned by Expo. For an error ticket, `details.error` holds the error code, for example `DeviceNotRegistered` or `MessageRateExceeded`."
+            description = """
+                Extra information returned by Expo. For an error ticket, `details.error` holds the error code, \
+                for example `DeviceNotRegistered` or `MessageRateExceeded`."""
         )
         private final Map<String, Object> details;
 
