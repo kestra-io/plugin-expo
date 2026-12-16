@@ -142,7 +142,7 @@ class ExpoSendTest {
 
         assertThat(output.getOkCount()).isEqualTo(1);
         assertThat(output.getErrorCount()).isZero();
-        assertThat(output.getTickets()).isEmpty();
+        assertThat(output.getErrorTickets()).isEmpty();
         assertThat(capturedAuth.get()).isEqualTo("Bearer expo-secret-token");
         assertThat(requestCount.get()).isEqualTo(1);
     }
@@ -166,7 +166,7 @@ class ExpoSendTest {
 
         assertThat(requestCount.get()).isEqualTo(2);
         assertThat(output.getOkCount()).isEqualTo(150);
-        assertThat(output.getTickets()).isEmpty();
+        assertThat(output.getErrorTickets()).isEmpty();
     }
 
     @Test
@@ -213,8 +213,8 @@ class ExpoSendTest {
 
         assertThat(output.getOkCount()).isEqualTo(1);
         assertThat(output.getErrorCount()).isEqualTo(1);
-        assertThat(output.getTickets()).hasSize(1);
-        var errorTicket = output.getTickets().getFirst();
+        assertThat(output.getErrorTickets()).hasSize(1);
+        var errorTicket = output.getErrorTickets().getFirst();
         assertThat(errorTicket.getStatus()).isEqualTo("error");
         assertThat(errorTicket.getDetails()).containsEntry("error", "DeviceNotRegistered");
 

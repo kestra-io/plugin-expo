@@ -166,7 +166,7 @@ public class ExpoExecution extends AbstractExpoConnection implements RunnableTas
         var result = this.sendMessages(runContext, messages);
 
         return ExpoSend.Output.builder()
-            .tickets(result.errorTickets())
+            .errorTickets(result.errorTickets())
             .okCount(result.okCount())
             .errorCount(result.errorCount())
             .build();
@@ -180,11 +180,7 @@ public class ExpoExecution extends AbstractExpoConnection implements RunnableTas
         }
     }
 
-    /**
-     * `executionMap()` stores `firstFailed` as a {@link TaskRun} (or `false` when the last task run did not fail), so it is
-     * unreliable for an execution still running. Scan the serialized task runs for the innermost failed one instead
-     * and keep `firstFailed` as a fallback.
-     */
+    // firstFailed is unreliable while the execution runs: scan task runs first, fall back to firstFailed.
     private static String findFailedTask(Map<String, Object> execution, Object firstFailed) {
         var failed = new ArrayList<Map<?, ?>>();
         if (execution.get("taskRunList") instanceof List<?> taskRuns) {

@@ -168,7 +168,7 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
         var result = this.sendMessages(runContext, messages);
 
         return Output.builder()
-            .tickets(result.errorTickets())
+            .errorTickets(result.errorTickets())
             .okCount(result.okCount())
             .errorCount(result.errorCount())
             .build();
@@ -203,7 +203,7 @@ public class ExpoSend extends AbstractExpoConnection implements RunnableTask<Exp
                 Only the tickets Expo rejected (`status` is `error`), so the output stays small for large recipient lists. \
                 Use `okCount` and `errorCount` for the totals."""
         )
-        private final List<ExpoTicket> tickets;
+        private final List<ExpoTicket> errorTickets;
 
         @Schema(title = "Number of tickets accepted by Expo (`ok`)")
         private final Integer okCount;
